@@ -1,0 +1,21 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: var(--font-sans);
+  --font-display: var(--font-display);
+  --font-friendly: var(--font-friendly);
+}
+
+@layer base {
+  body {
+    @apply antialiased;
+  }
+}
+
+.glass-card {
+  @apply bg-white/80 backdrop-blur-md border border-white/20 shadow-xl;
+}
+
+.bubble-shadow {
+  box-shadow: 0 8px 0 rgba(0, 0, 0, 0.05);
+}
