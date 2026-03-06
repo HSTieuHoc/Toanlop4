@@ -19,8 +19,8 @@ const itim = Itim({
 });
 
 export const metadata: Metadata = {
-  title: 'Gemi - Trợ lý Toán học Thân thiện',
-  description: 'Ôn tập Toán lớp 4 cùng Gemi!',
+  title: 'Cửa ải Toán học - Cô GEMI',
+  description: 'Ôn tập Toán lớp 4 cùng Cô GEMI!',
 };
 
 export default function RootLayout({children}: {children: React.ReactNode}) {

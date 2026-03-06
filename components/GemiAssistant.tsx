@@ -2,6 +2,8 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
+import { GoogleGenAI, Type } from "@google/genai";
+import Image from 'next/image';
 import { 
   Send, 
   Sparkles, 
@@ -231,20 +233,35 @@ export default function GemiAssistant() {
   const [currentUser, setCurrentUser] = useState<{ username: string; role: string } | null>(null);
   const [leaderboardData, setLeaderboardData] = useState<LeaderboardEntry[]>([]);
   const [isLoadingLeaderboard, setIsLoadingLeaderboard] = useState(false);
+  const [isLoadingAccounts, setIsLoadingAccounts] = useState(false);
   const [loginStatus, setLoginStatus] = useState<{ type: 'success' | 'error' | 'info'; message: string } | null>(null);
   const [isChangingPass, setIsChangingPass] = useState(false);
   const [selectedUserForPassChange, setSelectedUserForPassChange] = useState('');
   const [newPass, setNewPass] = useState('');
   const [isCreatingAccount, setIsCreatingAccount] = useState(false);
   const [newAccount, setNewAccount] = useState({ username: '', password: '' });
-  const [accountsList, setAccountsList] = useState<{ username: string; role: string }[]>([]);
-  const [activeTab, setActiveTab] = useState<'results' | 'accounts' | 'settings'>('results');
+  const [accountsList, setAccountsList] = useState<{ username: string; password?: string; role: string }[]>([]);
+  const [activeTab, setActiveTab] = useState<'results' | 'accounts' | 'settings' | 'questions'>('results');
   const [questionCount, setQuestionCount] = useState(5);
+  const [questions, setQuestions] = useState<Question[]>(QUESTIONS);
+  const [isLoadingQuestions, setIsLoadingQuestions] = useState(false);
+  const [isSavingQuestions, setIsSavingQuestions] = useState(false);
+  const [editingQuestion, setEditingQuestion] = useState<Question | null>(null);
   const [sessionQuestions, setSessionQuestions] = useState<Question[]>([]);
   const [isUpdatingConfig, setIsUpdatingConfig] = useState(false);
   const [isFetchingConfig, setIsFetchingConfig] = useState(false);
+  const [isGeneratingQuestions, setIsGeneratingQuestions] = useState(false);
+  const [isStartingChallenge, setIsStartingChallenge] = useState(false);
   
   const scrollRef = useRef<HTMLDivElement>(null);
+
+  const capitalizeName = (name: string) => {
+    if (!name) return "";
+    return name.split(' ').map(word => {
+      if (!word) return "";
+      return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
+    }).join(' ');
+  };
 
   const addGemiMessage = (text: string, isHint = false, isSummary = false) => {
     setIsTyping(true);
@@ -267,8 +284,9 @@ export default function GemiAssistant() {
   // Initial greeting and config fetch
   useEffect(() => {
     fetchConfig();
+    fetchQuestions();
     const timer = setTimeout(() => {
-      addGemiMessage("Chào bạn nhỏ nhé! 👋 Mình là Gemi - Trợ lý Toán học siêu cấp thân thiện của bạn đây! ✨");
+      addGemiMessage("Chào bạn nhỏ nhé! 👋 Mình là Cô GEMI - Trợ lý Toán học siêu cấp thân thiện của bạn đây! ✨");
     }, 500);
     
     const timer2 = setTimeout(() => {
@@ -282,12 +300,19 @@ export default function GemiAssistant() {
     };
   }, []);
 
+  // Fetch accounts when admin is logged in
+  useEffect(() => {
+    if (currentUser?.role === 'admin') {
+      fetchAccounts();
+    }
+  }, [currentUser]);
+
   const handleNameSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!studentName.trim()) return;
     
     addUserMessage(studentName);
-    addGemiMessage(`Chào mừng ${studentName} đến với lớp học của Gemi! 🌟`);
+    addGemiMessage(`Chào mừng ${studentName} đến với lớp học của Cô GEMI! 🌟`);
     
     // Fetch latest config to ensure greeting shows correct count
     setIsFetchingConfig(true);
@@ -315,7 +340,18 @@ export default function GemiAssistant() {
     }, 1500);
   };
 
+  const shuffleArray = <T,>(array: T[]): T[] => {
+    const newArray = [...array];
+    for (let i = newArray.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [newArray[i], newArray[j]] = [newArray[j], newArray[i]];
+    }
+    return newArray;
+  };
+
   const startChallenge = async () => {
+    setIsStartingChallenge(true);
+    setIsGeneratingQuestions(true);
     // Fetch latest config first to ensure we have the right count
     let currentCount = questionCount;
     try {
@@ -333,21 +369,97 @@ export default function GemiAssistant() {
       console.error('Error fetching config at start:', error);
     }
 
-    // Shuffle and pick questions
-    const shuffled = [...QUESTIONS].sort(() => 0.5 - Math.random());
-    const selected = shuffled.slice(0, Math.min(currentCount, QUESTIONS.length));
-    setSessionQuestions(selected);
-    
-    setStep('QUESTIONING');
-    setCurrentQuestionIndex(0);
-    setScore(0);
-    setAttempts(0);
-    setStartTime(Date.now());
-    
-    // Ask the first question from the newly selected set
-    const q = selected[0];
-    let text = `**Cửa ải số 1:** ${q.text}`;
-    addGemiMessage(text);
+    // Generate questions using Gemini
+    try {
+      const ai = new GoogleGenAI({ apiKey: process.env.NEXT_PUBLIC_GEMINI_API_KEY! });
+      const response = await ai.models.generateContent({
+        model: "gemini-3-flash-preview",
+        contents: `Hãy tạo ra ${currentCount} câu hỏi toán học tiểu học thú vị và bổ ích cho học sinh lớp 4-5. 
+          Yêu cầu quan trọng:
+          1. Các câu hỏi phải hoàn toàn ngẫu nhiên và khác biệt, không lặp lại các chủ đề cũ nếu có thể.
+          2. Độ khó tăng dần từ dễ đến nâng cao. 
+          3. Mỗi câu hỏi phải là trắc nghiệm với 4 lựa chọn. 
+          4. Câu trả lời (answer) phải là nội dung của lựa chọn đúng.
+          5. Gợi ý (hint) nên ngắn gọn và giúp học sinh tự tư duy.
+          6. Giải thích (explanation) nên rõ ràng.
+          7. Đảm bảo tính chính xác tuyệt đối về mặt toán học.`,
+        config: {
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                id: { type: Type.INTEGER },
+                topic: { type: Type.STRING },
+                text: { type: Type.STRING },
+                options: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING }
+                },
+                answer: { type: Type.STRING },
+                hint: { type: Type.STRING },
+                explanation: { type: Type.STRING },
+                type: { type: Type.STRING, description: "Phải là 'multiple-choice'" }
+              },
+              required: ["id", "topic", "text", "options", "answer", "hint", "explanation", "type"]
+            }
+          }
+        }
+      });
+
+      let generatedQuestions: Question[] = JSON.parse(response.text || '[]');
+      if (generatedQuestions.length > 0) {
+        // Shuffle options for each question
+        generatedQuestions = generatedQuestions.map(q => ({
+          ...q,
+          options: q.options ? shuffleArray(q.options) : undefined
+        }));
+
+        setSessionQuestions(generatedQuestions);
+        setStep('QUESTIONING');
+        setCurrentQuestionIndex(0);
+        setScore(0);
+        setAttempts(0);
+        setStartTime(Date.now());
+        
+        addGemiMessage(`🤖 **NGUỒN CÂU HỎI:** Thử thách này được tạo trực tiếp bởi **Trí tuệ nhân tạo Gemini**. Chúc bạn may mắn!`);
+        
+        const q = generatedQuestions[0];
+        let text = `**Cửa ải số 1:** ${q.text}`;
+        setTimeout(() => addGemiMessage(text), 1500);
+      } else {
+        throw new Error("Không thể tạo câu hỏi");
+      }
+    } catch (error) {
+      console.error('Error generating questions:', error);
+      // Fallback to local questions if AI fails
+      const shuffled = shuffleArray(questions);
+      let selected = shuffled.slice(0, Math.min(currentCount, questions.length));
+      
+      // Shuffle options for each question in the bank
+      selected = selected.map(q => ({
+        ...q,
+        options: q.options ? shuffleArray(q.options) : undefined
+      }));
+
+      setSessionQuestions(selected);
+      
+      setStep('QUESTIONING');
+      setCurrentQuestionIndex(0);
+      setScore(0);
+      setAttempts(0);
+      setStartTime(Date.now());
+      
+      addGemiMessage(`📚 **NGUỒN CÂU HỎI:** Cô GEMI đã lấy thử thách từ **Ngân hàng câu hỏi của Giáo viên**. Hãy cố gắng hết sức nhé!`);
+      
+      const q = selected[0];
+      let text = `**Cửa ải số 1:** ${q.text}`;
+      setTimeout(() => addGemiMessage(text), 1500);
+    } finally {
+      setIsGeneratingQuestions(false);
+      setIsStartingChallenge(false);
+    }
   };
 
   const askQuestion = (index: number) => {
@@ -391,7 +503,7 @@ export default function GemiAssistant() {
     } else {
       if (attempts === 0) {
         setAttempts(1);
-        addGemiMessage(`Ôi, chưa chính xác rồi... 🧐 Đừng lo, Gemi gợi ý cho bạn nhé:`, true);
+        addGemiMessage(`Ôi, chưa chính xác rồi... 🧐 Đừng lo, Cô GEMI gợi ý cho bạn nhé:`, true);
         setTimeout(() => {
           addGemiMessage(currentQ.hint, true);
           addGemiMessage("Bạn hãy chọn lại đáp án đúng xem nào! 💪");
@@ -399,7 +511,7 @@ export default function GemiAssistant() {
       } else {
         addGemiMessage(`Rất tiếc, vẫn chưa đúng rồi. 😔 Đáp án chính xác là: **${currentQ.answer}**`);
         setTimeout(() => {
-          addGemiMessage(`Giải thích: ${currentQ.explanation}`);
+          addGemiMessage(`🤖 **GIẢI THÍCH TỪ HỆ THỐNG:**\n\n${currentQ.explanation}`);
           moveToNextQuestion();
         }, 1500);
       }
@@ -493,7 +605,7 @@ export default function GemiAssistant() {
       } else {
         setSaveStatus('error');
         const err = await response.json();
-        addGemiMessage(`⚠️ Gemi gặp lỗi khi lưu kết quả: ${err.error || 'Lỗi không xác định'}.`, true);
+        addGemiMessage(`⚠️ Cô GEMI gặp lỗi khi lưu kết quả: ${err.error || 'Lỗi không xác định'}.`, true);
       }
     } catch (error) {
       console.error('Failed to save result:', error);
@@ -564,6 +676,7 @@ export default function GemiAssistant() {
   };
 
   const fetchAccounts = async () => {
+    setIsLoadingAccounts(true);
     try {
       const response = await fetch('/api/save-result', {
         method: 'POST',
@@ -572,7 +685,59 @@ export default function GemiAssistant() {
       });
       const data = await response.json();
       if (data.success) setAccountsList(data.accounts);
-    } catch (error) {}
+    } catch (error) {
+      console.error('Error fetching accounts:', error);
+    } finally {
+      setIsLoadingAccounts(false);
+    }
+  };
+
+  const fetchQuestions = async () => {
+    setIsLoadingQuestions(true);
+    try {
+      const response = await fetch('/api/save-result', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'getQuestions' })
+      });
+      const data = await response.json();
+      if (data.success && data.questions && data.questions.length > 0) {
+        setQuestions(data.questions);
+      }
+    } catch (error) {
+      console.error('Error fetching questions:', error);
+    } finally {
+      setIsLoadingQuestions(false);
+    }
+  };
+
+  const saveQuestionsToSheet = async (updatedQuestions: Question[]) => {
+    setIsSavingQuestions(true);
+    try {
+      const response = await fetch('/api/save-result', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ 
+          action: 'saveQuestions', 
+          questions: updatedQuestions 
+        })
+      });
+      const data = await response.json();
+      if (data.success) {
+        setQuestions(updatedQuestions);
+        alert('Đã cập nhật danh sách câu hỏi lên Google Sheets thành công!');
+        return true;
+      } else {
+        alert('Lỗi từ Google Script: ' + (data.message || 'Không rõ nguyên nhân'));
+        return false;
+      }
+    } catch (error) {
+      console.error('Error saving questions:', error);
+      alert('Lỗi kết nối: Không thể gửi dữ liệu tới Google Sheets.');
+      return false;
+    } finally {
+      setIsSavingQuestions(false);
+    }
   };
 
   const fetchConfig = async () => {
@@ -662,16 +827,16 @@ export default function GemiAssistant() {
   };
 
   const handleDeleteAccount = async (username: string) => {
+    console.log('handleDeleteAccount triggered for:', username);
+    
     if (username === 'admin') {
       alert('Không thể xóa tài khoản Admin hệ thống!');
       return;
     }
     
-    if (!confirm(`Bạn có chắc chắn muốn xóa tài khoản "${username}" không?`)) {
-      return;
-    }
-
+    // Bỏ qua confirm tạm thời để tránh lỗi trình duyệt chặn dialog trong iframe
     try {
+      console.log('Sending delete request for:', username);
       const response = await fetch('/api/save-result', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -680,14 +845,21 @@ export default function GemiAssistant() {
           username: username
         })
       });
+      
       const data = await response.json();
+      console.log('Delete account response:', data);
+      
       if (data.success) {
-        alert('Đã xóa tài khoản thành công!');
-        fetchAccounts();
+        // Cập nhật state local ngay lập tức để UI mượt mà
+        setAccountsList(prev => prev.filter(acc => acc.username !== username));
+        alert(`Đã hoàn thành xóa tài khoản: ${username}`);
       } else {
-        alert(data.message || 'Lỗi khi xóa tài khoản');
+        alert(data.message || data.error || 'Lỗi khi xóa tài khoản');
+        // Nếu thất bại thì fetch lại để đồng bộ
+        fetchAccounts();
       }
     } catch (error) {
+      console.error('Delete account error:', error);
       alert('Lỗi kết nối hệ thống');
     }
   };
@@ -716,7 +888,7 @@ export default function GemiAssistant() {
             <BrainCircuit className="text-white w-7 h-7" />
           </div>
           <div>
-            <h1 className="text-2xl font-display font-bold text-slate-800">Gemi Assistant</h1>
+            <h1 className="text-2xl font-display font-bold text-slate-800">Cửa ải Toán học</h1>
             <p className="text-xs font-medium text-slate-500 uppercase tracking-wider">Trợ lý Toán học Lớp 4</p>
           </div>
         </div>
@@ -821,7 +993,7 @@ export default function GemiAssistant() {
                     <LayoutDashboard className="text-yellow-400" /> 
                     {currentUser?.role === 'admin' ? 'Quản trị viên' : 'Giáo viên'}
                   </h2>
-                  <p className="text-[10px] text-slate-400 uppercase tracking-widest font-bold">Hệ thống quản lý Gemi</p>
+                  <p className="text-[10px] text-slate-400 uppercase tracking-widest font-bold">Hệ thống quản lý Cô GEMI</p>
                 </div>
                 <button onClick={() => { setCurrentUser(null); setStep('NAME_INPUT'); }} className="p-2 bg-white/10 rounded-xl hover:bg-white/20 transition-all">
                   <LogOut size={20} />
@@ -838,7 +1010,7 @@ export default function GemiAssistant() {
                 </button>
                 {currentUser?.role === 'admin' && (
                   <button 
-                    onClick={() => setActiveTab('accounts')}
+                    onClick={() => { setActiveTab('accounts'); fetchAccounts(); }}
                     className={`flex-1 py-4 text-sm font-bold transition-all border-b-2 ${activeTab === 'accounts' ? 'border-blue-600 text-blue-600 bg-blue-50/50' : 'border-transparent text-slate-400 hover:text-slate-600'}`}
                   >
                     Tài khoản
@@ -850,177 +1022,448 @@ export default function GemiAssistant() {
                 >
                   Cấu hình
                 </button>
+                <button 
+                  onClick={() => { setActiveTab('questions'); fetchQuestions(); }}
+                  className={`flex-1 py-4 text-sm font-bold transition-all border-b-2 ${activeTab === 'questions' ? 'border-blue-600 text-blue-600 bg-blue-50/50' : 'border-transparent text-slate-400 hover:text-slate-600'}`}
+                >
+                  Câu hỏi
+                </button>
               </div>
 
               {/* Dashboard Content */}
               <div className="flex-1 overflow-y-auto p-6 space-y-6">
                 {activeTab === 'results' && (
                   <div className="space-y-6">
-                    {/* Stats */}
-                    <div className="grid grid-cols-2 gap-4">
-                      <div className="bg-blue-50 p-4 rounded-2xl border border-blue-100">
-                        <p className="text-[10px] font-bold text-blue-400 uppercase">Học sinh</p>
-                        <p className="text-2xl font-bold text-blue-700">{leaderboardData.length}</p>
+                    {isLoadingLeaderboard ? (
+                      <div className="flex flex-col items-center justify-center py-20 gap-4 text-slate-400">
+                        <RefreshCw className="animate-spin text-blue-500" size={32} />
+                        <p className="font-bold animate-pulse">Đang chờ nạp dữ liệu kết quả...</p>
                       </div>
-                      <div className="bg-green-50 p-4 rounded-2xl border border-green-100">
-                        <p className="text-[10px] font-bold text-green-400 uppercase">Trung bình</p>
-                        <p className="text-2xl font-bold text-green-700">
-                          {leaderboardData.length > 0 ? (leaderboardData.reduce((acc, curr) => acc + curr.score, 0) / leaderboardData.length).toFixed(1) : 0}
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="space-y-3">
-                      <div className="flex items-center justify-between">
-                        <h3 className="font-bold text-slate-800">Danh sách bài làm</h3>
-                        <button onClick={fetchLeaderboard} className="p-2 text-blue-600 hover:bg-blue-50 rounded-lg transition-all">
-                          <RefreshCw size={16} className={isLoadingLeaderboard ? 'animate-spin' : ''} />
-                        </button>
-                      </div>
-                      {leaderboardData.length === 0 ? (
-                        <div className="py-10 text-center text-slate-400 italic bg-slate-50 rounded-2xl border border-dashed border-slate-200">Chưa có học sinh nào làm bài.</div>
-                      ) : (
-                        leaderboardData.map((entry, idx) => (
-                          <div key={idx} className="p-4 bg-white rounded-2xl border border-slate-100 shadow-sm flex justify-between items-center">
-                            <div>
-                              <p className="font-bold text-slate-800">{entry.name}</p>
-                              <p className="text-[10px] text-slate-400">{entry.timestamp} • {entry.title}</p>
-                            </div>
-                            <div className="text-right">
-                              <p className="font-bold text-blue-600 text-lg">{entry.score}/10</p>
-                              <p className="text-[10px] text-slate-400 flex items-center justify-end gap-1"><Timer size={10} /> {entry.duration}s</p>
-                            </div>
+                    ) : (
+                      <>
+                        {/* Stats */}
+                        <div className="grid grid-cols-2 gap-4">
+                          <div className="bg-blue-50 p-4 rounded-2xl border border-blue-100">
+                            <p className="text-[10px] font-bold text-blue-400 uppercase">Học sinh</p>
+                            <p className="text-2xl font-bold text-blue-700">{leaderboardData.length}</p>
                           </div>
-                        ))
-                      )}
-                    </div>
+                          <div className="bg-green-50 p-4 rounded-2xl border border-green-100">
+                            <p className="text-[10px] font-bold text-green-400 uppercase">Trung bình</p>
+                            <p className="text-2xl font-bold text-green-700">
+                              {leaderboardData.length > 0 ? (leaderboardData.reduce((acc, curr) => acc + curr.score, 0) / leaderboardData.length).toFixed(1) : 0}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="space-y-3">
+                          <div className="flex items-center justify-between">
+                            <h3 className="font-bold text-slate-800">Danh sách bài làm</h3>
+                            <button onClick={fetchLeaderboard} className="p-2 text-blue-600 hover:bg-blue-50 rounded-lg transition-all">
+                              <RefreshCw size={16} className={isLoadingLeaderboard ? 'animate-spin' : ''} />
+                            </button>
+                          </div>
+                          {leaderboardData.length === 0 ? (
+                            <div className="py-10 text-center text-slate-400 italic bg-slate-50 rounded-2xl border border-dashed border-slate-200">Chưa có học sinh nào làm bài.</div>
+                          ) : (
+                            leaderboardData.map((entry, idx) => (
+                              <div key={idx} className="p-4 bg-white rounded-2xl border border-slate-100 shadow-sm flex justify-between items-center">
+                                <div>
+                                  <p className="font-bold text-slate-800">{entry.name}</p>
+                                  <p className="text-[10px] text-slate-400">{entry.timestamp} • {entry.title}</p>
+                                </div>
+                                <div className="text-right">
+                                  <p className="font-bold text-blue-600 text-lg">{entry.score}/10</p>
+                                  <p className="text-[10px] text-slate-400 flex items-center justify-end gap-1"><Timer size={10} /> {entry.duration}s</p>
+                                </div>
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      </>
+                    )}
                   </div>
                 )}
 
                 {activeTab === 'accounts' && currentUser?.role === 'admin' && (
                   <div className="space-y-6">
-                    {/* Account Actions */}
-                    <div className="grid grid-cols-2 gap-3">
-                      <button 
-                        onClick={() => setIsCreatingAccount(!isCreatingAccount)}
-                        className="py-3 bg-blue-600 text-white rounded-xl text-xs font-bold hover:bg-blue-700 transition-all flex items-center justify-center gap-2"
-                      >
-                        <User size={14} /> Thêm Giáo viên
-                      </button>
-                      <button 
-                        onClick={() => setIsChangingPass(!isChangingPass)}
-                        className="py-3 bg-slate-800 text-white rounded-xl text-xs font-bold hover:bg-slate-900 transition-all flex items-center justify-center gap-2"
-                      >
-                        <Lock size={14} /> Đổi mật khẩu
-                      </button>
-                    </div>
+                    {isLoadingAccounts ? (
+                      <div className="flex flex-col items-center justify-center py-20 gap-4 text-slate-400">
+                        <RefreshCw className="animate-spin text-purple-500" size={32} />
+                        <p className="font-bold animate-pulse">Đang chờ nạp danh sách tài khoản...</p>
+                      </div>
+                    ) : (
+                      <>
+                        {/* Account Actions */}
+                        <div className="grid grid-cols-2 gap-3">
+                          <button 
+                            onClick={() => setIsCreatingAccount(!isCreatingAccount)}
+                            className="py-3 bg-blue-600 text-white rounded-xl text-xs font-bold hover:bg-blue-700 transition-all flex items-center justify-center gap-2"
+                          >
+                            <User size={14} /> Thêm Giáo viên
+                          </button>
+                          <button 
+                            onClick={() => setIsChangingPass(!isChangingPass)}
+                            className="py-3 bg-slate-800 text-white rounded-xl text-xs font-bold hover:bg-slate-900 transition-all flex items-center justify-center gap-2"
+                          >
+                            <Lock size={14} /> Đổi mật khẩu
+                          </button>
+                        </div>
 
-                    {/* Forms */}
-                    <AnimatePresence>
-                      {isCreatingAccount && (
-                        <motion.form initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }} onSubmit={handleCreateAccount} className="p-5 bg-blue-50 rounded-2xl border border-blue-100 space-y-4 overflow-hidden">
-                          <h4 className="text-xs font-bold text-blue-600 uppercase">Tạo tài khoản mới</h4>
-                          <input type="text" required value={newAccount.username} onChange={(e) => setNewAccount({...newAccount, username: e.target.value})} className="w-full px-4 py-2 rounded-xl border-2 border-white focus:border-blue-400 focus:outline-none text-sm" placeholder="Tên đăng nhập..." />
-                          <input type="password" required value={newAccount.password} onChange={(e) => setNewAccount({...newAccount, password: e.target.value})} className="w-full px-4 py-2 rounded-xl border-2 border-white focus:border-blue-400 focus:outline-none text-sm" placeholder="Mật khẩu..." />
-                          <button type="submit" className="w-full py-3 bg-blue-600 text-white rounded-xl text-sm font-bold shadow-lg shadow-blue-100">Xác nhận tạo</button>
-                        </motion.form>
-                      )}
-
-                      {isChangingPass && (
-                        <motion.form initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }} onSubmit={handleChangePassword} className="p-5 bg-slate-100 rounded-2xl border border-slate-200 space-y-4 overflow-hidden">
-                          <h4 className="text-xs font-bold text-slate-600 uppercase">Đổi mật khẩu</h4>
-                          
-                          {currentUser?.role === 'admin' && (
-                            <div className="space-y-1">
-                              <p className="text-[10px] font-bold text-slate-400 uppercase ml-1">Chọn tài khoản</p>
-                              <select 
-                                value={selectedUserForPassChange || currentUser?.username} 
-                                onChange={(e) => setSelectedUserForPassChange(e.target.value)}
-                                className="w-full px-4 py-2 rounded-xl border-2 border-white focus:border-slate-400 focus:outline-none text-sm bg-white"
-                              >
-                                {accountsList.map((acc, idx) => (
-                                  <option key={idx} value={acc.username}>
-                                    {acc.username} ({acc.role})
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
+                        {/* Forms */}
+                        <AnimatePresence>
+                          {isCreatingAccount && (
+                            <motion.form initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }} onSubmit={handleCreateAccount} className="p-5 bg-blue-50 rounded-2xl border border-blue-100 space-y-4 overflow-hidden">
+                              <h4 className="text-xs font-bold text-blue-600 uppercase">Tạo tài khoản mới</h4>
+                              <input type="text" required value={newAccount.username} onChange={(e) => setNewAccount({...newAccount, username: e.target.value})} className="w-full px-4 py-2 rounded-xl border-2 border-white focus:border-blue-400 focus:outline-none text-sm" placeholder="Tên đăng nhập..." />
+                              <input type="password" required value={newAccount.password} onChange={(e) => setNewAccount({...newAccount, password: e.target.value})} className="w-full px-4 py-2 rounded-xl border-2 border-white focus:border-blue-400 focus:outline-none text-sm" placeholder="Mật khẩu..." />
+                              <button type="submit" className="w-full py-3 bg-blue-600 text-white rounded-xl text-sm font-bold shadow-lg shadow-blue-100">Xác nhận tạo</button>
+                            </motion.form>
                           )}
 
-                          <div className="space-y-1">
-                            <p className="text-[10px] font-bold text-slate-400 uppercase ml-1">Mật khẩu mới</p>
-                            <input type="password" required value={newPass} onChange={(e) => setNewPass(e.target.value)} className="w-full px-4 py-2 rounded-xl border-2 border-white focus:border-slate-400 focus:outline-none text-sm" placeholder="Nhập mật khẩu mới..." />
-                          </div>
-                          
-                          <button type="submit" className="w-full py-3 bg-slate-800 text-white rounded-xl text-sm font-bold shadow-lg shadow-slate-200">Cập nhật mật khẩu</button>
-                        </motion.form>
-                      )}
-                    </AnimatePresence>
+                          {isChangingPass && (
+                            <motion.form initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }} onSubmit={handleChangePassword} className="p-5 bg-slate-100 rounded-2xl border border-slate-200 space-y-4 overflow-hidden">
+                              <h4 className="text-xs font-bold text-slate-600 uppercase">Đổi mật khẩu</h4>
+                              
+                              {currentUser?.role === 'admin' && (
+                                <div className="space-y-1">
+                                  <p className="text-[10px] font-bold text-slate-400 uppercase ml-1">Chọn tài khoản</p>
+                                  <select 
+                                    value={selectedUserForPassChange || currentUser?.username} 
+                                    onChange={(e) => setSelectedUserForPassChange(e.target.value)}
+                                    className="w-full px-4 py-2 rounded-xl border-2 border-white focus:border-slate-400 focus:outline-none text-sm bg-white"
+                                  >
+                                    {accountsList.map((acc, idx) => (
+                                      <option key={idx} value={acc.username}>
+                                        {acc.username} ({acc.role})
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                              )}
 
-                    {/* Accounts List */}
-                    <div className="space-y-3">
-                      <h3 className="font-bold text-slate-800">Danh sách tài khoản hệ thống</h3>
-                      <div className="space-y-2">
-                        {accountsList.map((acc, idx) => (
-                          <div key={idx} className="p-4 bg-white rounded-2xl border border-slate-100 flex justify-between items-center shadow-sm">
-                            <div className="flex items-center gap-3">
-                              <div className={`w-8 h-8 rounded-full flex items-center justify-center ${acc.role === 'admin' ? 'bg-purple-100 text-purple-600' : 'bg-blue-100 text-blue-600'}`}>
-                                <User size={14} />
+                              <div className="space-y-1">
+                                <p className="text-[10px] font-bold text-slate-400 uppercase ml-1">Mật khẩu mới</p>
+                                <input type="password" required value={newPass} onChange={(e) => setNewPass(e.target.value)} className="w-full px-4 py-2 rounded-xl border-2 border-white focus:border-slate-400 focus:outline-none text-sm" placeholder="Nhập mật khẩu mới..." />
                               </div>
-                              <div className="flex flex-col">
-                                <span className="font-bold text-slate-700">{acc.username}</span>
-                                <span className={`text-[9px] font-bold uppercase tracking-wider ${acc.role === 'admin' ? 'text-purple-500' : 'text-slate-400'}`}>
-                                  {acc.role}
-                                </span>
-                              </div>
-                            </div>
-                            
-                            {acc.role !== 'admin' && (
-                              <button 
-                                onClick={() => handleDeleteAccount(acc.username)}
-                                className="p-2 text-red-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-all"
-                                title="Xóa tài khoản"
-                              >
-                                <Trash2 size={16} />
-                              </button>
+                              
+                              <button type="submit" className="w-full py-3 bg-slate-800 text-white rounded-xl text-sm font-bold shadow-lg shadow-slate-200">Cập nhật mật khẩu</button>
+                            </motion.form>
+                          )}
+                        </AnimatePresence>
+
+                        {/* Accounts List */}
+                        <div className="space-y-3">
+                          <div className="flex justify-between items-center">
+                            <h3 className="font-bold text-slate-800">Danh sách tài khoản hệ thống</h3>
+                            <button 
+                              onClick={fetchAccounts}
+                              disabled={isLoadingAccounts}
+                              className="p-2 text-blue-600 hover:bg-blue-50 rounded-lg transition-all disabled:opacity-50"
+                              title="Làm mới danh sách"
+                            >
+                              <RefreshCw size={16} className={isLoadingAccounts ? 'animate-spin' : ''} />
+                            </button>
+                          </div>
+                          <div className="space-y-2">
+                            {accountsList.length === 0 ? (
+                              <div className="py-10 text-center text-slate-400 italic bg-slate-50 rounded-2xl border border-dashed border-slate-200">Chưa có tài khoản nào khác.</div>
+                            ) : (
+                              accountsList.map((acc, idx) => (
+                                <div key={idx} className="p-4 bg-white rounded-2xl border border-slate-100 flex justify-between items-center shadow-sm">
+                                  <div className="flex items-center gap-3">
+                                    <div className={`w-8 h-8 rounded-full flex items-center justify-center ${acc.role === 'admin' ? 'bg-purple-100 text-purple-600' : 'bg-blue-100 text-blue-600'}`}>
+                                      <User size={14} />
+                                    </div>
+                                    <div className="flex flex-col">
+                                      <span className="font-bold text-slate-700">{acc.username}</span>
+                                      <div className="flex items-center gap-2">
+                                        <span className={`text-[9px] font-bold uppercase tracking-wider ${acc.role === 'admin' ? 'text-purple-500' : 'text-slate-400'}`}>
+                                          {acc.role}
+                                        </span>
+                                        {currentUser?.role === 'admin' && acc.password && (
+                                          <span className="text-[10px] text-slate-400 font-mono bg-slate-50 px-1.5 py-0.5 rounded border border-slate-100">
+                                            PW: {acc.password}
+                                          </span>
+                                        )}
+                                      </div>
+                                    </div>
+                                  </div>
+                                  
+                                  {acc.role !== 'admin' && (
+                                    <button 
+                                      onClick={() => handleDeleteAccount(acc.username)}
+                                      className="p-2 text-red-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-all"
+                                      title="Xóa tài khoản"
+                                    >
+                                      <Trash2 size={16} />
+                                    </button>
+                                  )}
+                                </div>
+                              ))
                             )}
                           </div>
-                        ))}
-                      </div>
-                    </div>
+                        </div>
+                      </>
+                    )}
                   </div>
                 )}
 
                 {activeTab === 'settings' && (
                   <div className="space-y-6">
-                    <div className="p-5 bg-slate-50 rounded-2xl border border-slate-200 space-y-4">
-                      <h4 className="text-xs font-bold text-slate-600 uppercase flex items-center gap-2">
-                        <Star size={14} className="text-yellow-500" /> Cấu hình bài tập
-                      </h4>
-                      <div className="space-y-2">
-                        <p className="text-sm text-slate-600">Số lượng câu hỏi mỗi lượt làm bài:</p>
-                        <div className="flex gap-2">
-                          {[3, 5, 10, 15].map((num) => (
-                            <button
-                              key={num}
-                              onClick={() => handleUpdateConfig('questionCount', num.toString())}
-                              disabled={isUpdatingConfig}
-                              className={`flex-1 py-2 rounded-xl text-sm font-bold transition-all ${
-                                questionCount === num 
-                                  ? 'bg-blue-600 text-white shadow-lg shadow-blue-100' 
-                                  : 'bg-white border-2 border-slate-100 text-slate-400 hover:border-blue-200'
-                              }`}
-                            >
-                              {num}
-                            </button>
-                          ))}
+                    {isFetchingConfig ? (
+                      <div className="flex flex-col items-center justify-center py-20 gap-4 text-slate-400">
+                        <RefreshCw className="animate-spin text-yellow-500" size={32} />
+                        <p className="font-bold animate-pulse">Đang chờ nạp cấu hình hệ thống...</p>
+                      </div>
+                    ) : (
+                      <div className="p-5 bg-slate-50 rounded-2xl border border-slate-200 space-y-4">
+                        <h4 className="text-xs font-bold text-slate-600 uppercase flex items-center gap-2">
+                          <Star size={14} className="text-yellow-500" /> Cấu hình bài tập
+                        </h4>
+                        <div className="space-y-2">
+                          <p className="text-sm text-slate-600">Số lượng câu hỏi mỗi lượt làm bài:</p>
+                          <div className="flex gap-2">
+                            {[3, 5, 10, 15].map((num) => (
+                              <button
+                                key={num}
+                                onClick={() => handleUpdateConfig('questionCount', num.toString())}
+                                disabled={isUpdatingConfig}
+                                className={`flex-1 py-2 rounded-xl text-sm font-bold transition-all ${
+                                  questionCount === num 
+                                    ? 'bg-blue-600 text-white shadow-lg shadow-blue-100' 
+                                    : 'bg-white border-2 border-slate-100 text-slate-400 hover:border-blue-200'
+                                }`}
+                              >
+                                {num}
+                              </button>
+                            ))}
+                          </div>
+                          <p className="text-[10px] text-slate-400 italic mt-2">* Thay đổi này sẽ áp dụng ngay cho tất cả học sinh.</p>
                         </div>
-                        <p className="text-[10px] text-slate-400 italic mt-2">* Thay đổi này sẽ áp dụng ngay cho tất cả học sinh.</p>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {activeTab === 'questions' && (
+                  <div className="space-y-6">
+                    <div className="flex items-center justify-between">
+                      <h3 className="font-bold text-slate-800">Quản lý câu hỏi</h3>
+                      <div className="flex gap-2">
+                        <button 
+                          onClick={fetchQuestions} 
+                          className="p-2 text-blue-600 hover:bg-blue-50 rounded-lg transition-all"
+                          title="Làm mới"
+                        >
+                          <RefreshCw size={16} className={isLoadingQuestions ? 'animate-spin' : ''} />
+                        </button>
+                        <button 
+                          onClick={() => setEditingQuestion({
+                            id: Date.now(),
+                            topic: '',
+                            text: '',
+                            options: ['', '', '', ''],
+                            answer: '',
+                            hint: '',
+                            explanation: '',
+                            type: 'multiple-choice'
+                          })}
+                          className="px-3 py-1 bg-blue-600 text-white text-xs font-bold rounded-lg hover:bg-blue-700 transition-all"
+                        >
+                          Thêm mới
+                        </button>
                       </div>
                     </div>
+
+                    {isLoadingQuestions ? (
+                      <div className="flex flex-col items-center justify-center py-20 gap-4 text-slate-400">
+                        <RefreshCw className="animate-spin text-blue-500" size={32} />
+                        <p className="font-bold animate-pulse">Đang tải danh sách câu hỏi...</p>
+                      </div>
+                    ) : (
+                      <div className="space-y-4">
+                        {questions.length === 0 ? (
+                          <div className="py-10 text-center text-slate-400 italic bg-slate-50 rounded-2xl border border-dashed border-slate-200">Chưa có câu hỏi nào.</div>
+                        ) : (
+                          questions.map((q) => (
+                            <div key={q.id} className="p-4 bg-white rounded-2xl border border-slate-100 shadow-sm space-y-2">
+                              <div className="flex justify-between items-start">
+                                <span className="px-2 py-0.5 bg-blue-50 text-blue-600 text-[10px] font-bold rounded-md uppercase">{q.topic || 'Chưa có chủ đề'}</span>
+                                <div className="flex gap-2">
+                                  <button onClick={() => setEditingQuestion(q)} className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-md transition-all">
+                                    <Eye size={14} />
+                                  </button>
+                                  <button 
+                                    onClick={async () => {
+                                      const updated = questions.filter(item => String(item.id) !== String(q.id));
+                                      const success = await saveQuestionsToSheet(updated);
+                                      if (success) {
+                                        alert(`Đã xóa câu hỏi thành công!`);
+                                      }
+                                    }} 
+                                    disabled={isSavingQuestions}
+                                    className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-md transition-all disabled:opacity-50"
+                                  >
+                                    <Trash2 size={14} />
+                                  </button>
+                                </div>
+                              </div>
+                              <p className="text-sm font-medium text-slate-700 line-clamp-2">{q.text}</p>
+                              <div className="flex items-center gap-2 text-[10px] text-slate-400">
+                                <span className="font-bold text-green-600">Đáp án: {q.answer}</span>
+                                <span>•</span>
+                                <span>{q.type === 'multiple-choice' ? 'Trắc nghiệm' : 'Tự luận'}</span>
+                              </div>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
+
+              {/* Question Editing Modal */}
+              <AnimatePresence>
+                {editingQuestion && (
+                  <motion.div 
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={{ opacity: 0 }}
+                    className="absolute inset-0 z-[60] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
+                  >
+                    <motion.div 
+                      initial={{ scale: 0.9, y: 20 }}
+                      animate={{ scale: 1, y: 0 }}
+                      className="bg-white w-full max-w-lg rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
+                    >
+                      <div className="p-6 bg-slate-900 text-white flex justify-between items-center">
+                        <h3 className="font-bold">Chi tiết câu hỏi</h3>
+                        <button onClick={() => setEditingQuestion(null)} className="p-2 hover:bg-white/10 rounded-full">
+                          <LogOut size={20} />
+                        </button>
+                      </div>
+                      
+                      <div className="p-6 overflow-y-auto space-y-4">
+                        <div className="space-y-1">
+                          <label className="text-[10px] font-bold text-slate-400 uppercase">Chủ đề</label>
+                          <input 
+                            type="text" 
+                            value={editingQuestion.topic} 
+                            onChange={(e) => setEditingQuestion({...editingQuestion, topic: e.target.value})}
+                            className="w-full px-4 py-2 bg-slate-50 border border-slate-100 rounded-xl text-sm focus:outline-none focus:border-blue-400"
+                            placeholder="Ví dụ: Phép cộng, Hình học..."
+                          />
+                        </div>
+
+                        <div className="space-y-1">
+                          <label className="text-[10px] font-bold text-slate-400 uppercase">Nội dung câu hỏi</label>
+                          <textarea 
+                            value={editingQuestion.text} 
+                            onChange={(e) => setEditingQuestion({...editingQuestion, text: e.target.value})}
+                            className="w-full px-4 py-2 bg-slate-50 border border-slate-100 rounded-xl text-sm focus:outline-none focus:border-blue-400 min-h-[80px]"
+                            placeholder="Nhập nội dung câu hỏi..."
+                          />
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-3">
+                          <div className="space-y-1">
+                            <label className="text-[10px] font-bold text-slate-400 uppercase">Loại câu hỏi</label>
+                            <select 
+                              value={editingQuestion.type}
+                              onChange={(e) => setEditingQuestion({...editingQuestion, type: e.target.value as any})}
+                              className="w-full px-4 py-2 bg-slate-50 border border-slate-100 rounded-xl text-sm focus:outline-none"
+                            >
+                              <option value="multiple-choice">Trắc nghiệm</option>
+                              <option value="short-answer">Tự luận</option>
+                            </select>
+                          </div>
+                          <div className="space-y-1">
+                            <label className="text-[10px] font-bold text-slate-400 uppercase">Đáp án đúng</label>
+                            <input 
+                              type="text" 
+                              value={editingQuestion.answer} 
+                              onChange={(e) => setEditingQuestion({...editingQuestion, answer: e.target.value})}
+                              className="w-full px-4 py-2 bg-slate-50 border border-slate-100 rounded-xl text-sm focus:outline-none focus:border-blue-400"
+                              placeholder="Nhập đáp án..."
+                            />
+                          </div>
+                        </div>
+
+                        {editingQuestion.type === 'multiple-choice' && (
+                          <div className="space-y-2">
+                            <label className="text-[10px] font-bold text-slate-400 uppercase">Các lựa chọn</label>
+                            <div className="grid grid-cols-2 gap-2">
+                              {editingQuestion.options?.map((opt, idx) => (
+                                <input 
+                                  key={idx}
+                                  type="text" 
+                                  value={opt} 
+                                  onChange={(e) => {
+                                    const newOpts = [...(editingQuestion.options || [])];
+                                    newOpts[idx] = e.target.value;
+                                    setEditingQuestion({...editingQuestion, options: newOpts});
+                                  }}
+                                  className="w-full px-3 py-2 bg-slate-50 border border-slate-100 rounded-xl text-xs focus:outline-none focus:border-blue-400"
+                                  placeholder={`Lựa chọn ${idx + 1}`}
+                                />
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        <div className="space-y-1">
+                          <label className="text-[10px] font-bold text-slate-400 uppercase">Gợi ý</label>
+                          <input 
+                            type="text" 
+                            value={editingQuestion.hint} 
+                            onChange={(e) => setEditingQuestion({...editingQuestion, hint: e.target.value})}
+                            className="w-full px-4 py-2 bg-slate-50 border border-slate-100 rounded-xl text-sm focus:outline-none focus:border-blue-400"
+                            placeholder="Gợi ý cho học sinh..."
+                          />
+                        </div>
+
+                        <div className="space-y-1">
+                          <label className="text-[10px] font-bold text-slate-400 uppercase">Giải thích</label>
+                          <textarea 
+                            value={editingQuestion.explanation} 
+                            onChange={(e) => setEditingQuestion({...editingQuestion, explanation: e.target.value})}
+                            className="w-full px-4 py-2 bg-slate-50 border border-slate-100 rounded-xl text-sm focus:outline-none focus:border-blue-400"
+                            placeholder="Giải thích đáp án..."
+                          />
+                        </div>
+                      </div>
+
+                      <div className="p-6 bg-slate-50 border-t border-slate-100 flex gap-3">
+                        <button 
+                          onClick={() => setEditingQuestion(null)}
+                          className="flex-1 py-3 bg-white border border-slate-200 text-slate-600 rounded-2xl font-bold text-sm hover:bg-slate-100 transition-all"
+                        >
+                          Hủy
+                        </button>
+                        <button 
+                          onClick={async () => {
+                            let updated;
+                            const exists = questions.find(q => q.id === editingQuestion.id);
+                            if (exists) {
+                              updated = questions.map(q => q.id === editingQuestion.id ? editingQuestion : q);
+                            } else {
+                              updated = [...questions, editingQuestion];
+                            }
+                            const success = await saveQuestionsToSheet(updated);
+                            if (success) setEditingQuestion(null);
+                          }}
+                          disabled={isSavingQuestions}
+                          className="flex-1 py-3 bg-blue-600 text-white rounded-2xl font-bold text-sm hover:bg-blue-700 transition-all shadow-lg shadow-blue-100 disabled:opacity-50 flex items-center justify-center gap-2"
+                        >
+                          {isSavingQuestions ? <RefreshCw className="animate-spin" size={16} /> : <CheckCircle2 size={16} />}
+                          Lưu thay đổi
+                        </button>
+                      </div>
+                    </motion.div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
             </motion.div>
           )}
         </AnimatePresence>
@@ -1081,7 +1524,23 @@ export default function GemiAssistant() {
                     <RefreshCw size={16} className="animate-spin" />
                   </div>
                   <div className="p-4 rounded-2xl bg-white text-slate-500 border border-slate-100 italic text-sm flex items-center gap-2">
-                    Gemi đang chuẩn bị bài tập cho bạn...
+                    Cô GEMI đang chuẩn bị bài tập cho bạn...
+                  </div>
+                </div>
+              </motion.div>
+            )}
+            {isGeneratingQuestions && (
+              <motion.div
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                className="flex justify-start"
+              >
+                <div className="max-w-[85%] flex gap-3">
+                  <div className="w-8 h-8 rounded-full flex-shrink-0 flex items-center justify-center shadow-sm bg-yellow-100 text-yellow-600">
+                    <BrainCircuit size={16} className="animate-pulse" />
+                  </div>
+                  <div className="p-4 rounded-2xl bg-white text-slate-500 border border-slate-100 italic text-sm flex items-center gap-2">
+                    Cô GEMI đang kết nối với Trí tuệ nhân tạo để sáng tạo thử thách mới cho bạn...
                   </div>
                 </div>
               </motion.div>
@@ -1110,7 +1569,7 @@ export default function GemiAssistant() {
               <input
                 type="text"
                 value={studentName}
-                onChange={(e) => setStudentName(e.target.value)}
+                onChange={(e) => setStudentName(capitalizeName(e.target.value))}
                 placeholder="Nhập tên của bạn..."
                 className="flex-1 px-5 py-3 rounded-xl border-2 border-slate-100 focus:border-blue-400 focus:outline-none transition-all font-medium"
                 autoFocus
@@ -1125,14 +1584,62 @@ export default function GemiAssistant() {
           )}
 
           {step === 'CHALLENGE_START' && (
-            <motion.button
-              whileHover={{ scale: 1.02 }}
-              whileTap={{ scale: 0.98 }}
-              onClick={startChallenge}
-              className="w-full bg-yellow-400 text-yellow-900 font-bold py-4 rounded-xl shadow-lg shadow-yellow-100 flex items-center justify-center gap-2 text-lg"
-            >
-              Bắt đầu thử thách ngay! <ChevronRight size={20} />
-            </motion.button>
+            <div className="space-y-4">
+              {/* Instructions Card */}
+              <motion.div 
+                initial={{ opacity: 0, scale: 0.9 }}
+                animate={{ opacity: 1, scale: 1 }}
+                className="bg-blue-50 border-2 border-blue-100 rounded-2xl p-5 mb-2"
+              >
+                <h3 className="text-blue-700 font-bold flex items-center gap-2 mb-3">
+                  <AlertCircle size={18} /> HƯỚNG DẪN LÀM BÀI
+                </h3>
+                <ul className="text-sm text-blue-800 space-y-2 font-medium">
+                  <li className="flex gap-2">
+                    <span className="text-blue-400 font-bold">1.</span>
+                    Bạn sẽ vượt qua {questionCount} câu hỏi trắc nghiệm.
+                  </li>
+                  <li className="flex gap-2">
+                    <span className="text-blue-400 font-bold">2.</span>
+                    Mỗi câu trả lời đúng lần đầu được cộng 2 điểm.
+                  </li>
+                  <li className="flex gap-2">
+                    <span className="text-blue-400 font-bold">3.</span>
+                    Nếu sai lần 1, Cô GEMI sẽ gợi ý để bạn chọn lại.
+                  </li>
+                  <li className="flex gap-2">
+                    <span className="text-blue-400 font-bold">4.</span>
+                    Hãy đọc kỹ câu hỏi và các lựa chọn trước khi bấm nhé!
+                  </li>
+                </ul>
+              </motion.div>
+
+              <motion.button
+                whileHover={!isGeneratingQuestions && !isStartingChallenge ? { scale: 1.02 } : {}}
+                whileTap={!isGeneratingQuestions && !isStartingChallenge ? { scale: 0.98 } : {}}
+                onClick={startChallenge}
+                disabled={isGeneratingQuestions || isStartingChallenge}
+                className={`w-full font-bold py-4 rounded-xl shadow-lg flex items-center justify-center gap-2 text-lg transition-all ${
+                  isGeneratingQuestions || isStartingChallenge
+                    ? 'bg-slate-100 text-slate-400 cursor-not-allowed shadow-none' 
+                    : 'bg-yellow-400 text-yellow-900 shadow-yellow-100'
+                }`}
+              >
+                {isGeneratingQuestions ? (
+                  <>
+                    <RefreshCw size={20} className="animate-spin" /> Đang tạo câu hỏi...
+                  </>
+                ) : isStartingChallenge ? (
+                  <>
+                    <RefreshCw size={20} className="animate-spin" /> Đang chuẩn bị...
+                  </>
+                ) : (
+                  <>
+                    Bắt đầu thử thách ngay! <ChevronRight size={20} />
+                  </>
+                )}
+              </motion.button>
+            </div>
           )}
 
           {step === 'QUESTIONING' && (
